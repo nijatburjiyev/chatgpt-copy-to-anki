@@ -2,6 +2,8 @@
 
 Turn the part of a ChatGPT answer you want to remember into an Anki flashcard. Highlight the explanation, click **Copy selection**, and paste it into Anki. You choose the question and how much of the answer to keep.
 
+![Demo of copying mathematical formulas from ChatGPT into Anki](./assets/demo.gif)
+
 If you’ve ever pasted a formula into Anki and seen the same equation twice, or had a tidy list turn into one long paragraph, you know how much time it can take to fix a single card. ChatGPT Copy to Anki helps you keep the parts that make an explanation easy to study.
 
 [Set up the tool](#set-up-the-tool) · [Make your first card](#make-your-first-card) · [Troubleshooting](#troubleshooting)
