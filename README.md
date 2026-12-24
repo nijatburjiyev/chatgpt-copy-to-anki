@@ -1,6 +1,8 @@
 # ChatGPT Copy to Anki
 
-Turn the part of a ChatGPT answer you want to remember into an Anki flashcard. Highlight the explanation, click **Copy selection**, and paste it into Anki. You choose the question and how much of the answer to keep.
+Turn the part of a ChatGPT answer you want to remember into an Anki flashcard. Highlight the explanation, open **Anki**, click **Copy selection**, and paste it into Anki. You choose the question and how much of the answer to keep.
+
+*This demo shows the previous panel. In v8.1.0, click the floating **Anki** button to open the controls.*
 
 ![Demo of copying mathematical formulas from ChatGPT into Anki](./assets/demo.gif)
 
@@ -32,7 +34,7 @@ You’ll need Google Chrome and [Anki Desktop](https://apps.ankiweb.net/) on a c
 1. Install [Tampermonkey for Chrome](https://www.tampermonkey.net/). This extension runs the browser script, also called a *userscript*.
 2. Follow Tampermonkey’s permission prompts. If Chrome shows **Allow User Scripts** in the extension’s settings, turn it on.
 3. [Open the userscript on GitHub](./copy-for-anki.user.js), click **Raw**, and choose **Install** if Tampermonkey prompts you.
-4. Reload [ChatGPT](https://chatgpt.com/). Look for the **Anki v8.0.2** panel.
+4. Reload [ChatGPT](https://chatgpt.com/). Click the floating **Anki** button. Open **•••** to check that the version is **8.1.0**.
 
 **Seeing a page of code instead?** Copy the entire script. Open Tampermonkey, choose **Create a new script**, replace the sample text with the code you copied, and save. Reload ChatGPT.
 
@@ -57,7 +59,7 @@ Suppose ChatGPT explains the area of a circle. You want to remember the formula 
 
 1. In Anki, click **Add**. Set **Type** to **Copy for Anki • Rich Text** and choose your study deck.
 2. Write your question in **Front**.
-3. In ChatGPT, highlight the formula and the sentence explaining the radius. Click **Copy selection** in the Anki panel. To copy the whole answer, choose it in the panel and click **Copy response**.
+3. In ChatGPT, highlight the formula and the sentence explaining the radius. Click **Anki → Copy selection**. To copy the whole answer, open **Whole response**, choose the answer, and click **Copy response**.
 4. Click **Back** in Anki and paste with **Ctrl+V** on Windows or Linux, or **Cmd+V** on Mac.
 5. Check the result, remove anything you don’t need, and click **Add**. Review the card once to check the formula and any images.
 
@@ -67,8 +69,9 @@ You can keep editing the text after you paste. For a long explanation, try makin
 
 | Problem | What to try |
 | --- | --- |
-| The Anki panel is missing | Check that Tampermonkey and the script are enabled for ChatGPT. Reload the tab. |
+| The Anki button is missing | Check that Tampermonkey and the script are enabled for ChatGPT. Reload the tab. |
 | Everything pastes as plain text | Use the panel’s **Copy selection** button. Paste without Shift. Check whether Anki’s [paste preferences](https://docs.ankiweb.net/editing.html) strip formatting. |
+| I see “Copied without syntax colors” | The code was copied with its indentation. You can paste it as usual. |
 | A formula looks like code | Check the card in review. Anki uses [MathJax](https://docs.ankiweb.net/math.html) to display formulas. If the original formula was unavailable, paste a screenshot. |
 | An image is missing or copying fails | Wait for the image to load and try again. If the browser blocks access, copy the text separately and paste a screenshot. |
 | Images are missing on your phone | [Sync Anki](https://docs.ankiweb.net/syncing.html) on both devices and let media finish downloading before reviewing offline. |

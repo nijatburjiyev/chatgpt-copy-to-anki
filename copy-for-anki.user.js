@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Copy Selection for Anki - Visualizations V8
 // @namespace    https://chatgpt.com/
-// @version      8.0.2
+// @version      8.1.0
 // @description  Copy selected web content to Anki as clean rich HTML with recovered TeX and ChatGPT-style highlighted code cards.
 // @match        https://chatgpt.com/*
 // @match        https://chat.openai.com/*
@@ -14,7 +14,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '8.0.2';
+  const VERSION = '8.1.0';
 
   const CONFIG = {
     // macOS: Command + Option + Shift + C
@@ -32,6 +32,7 @@
   };
 
   let lastSelectionRange = null;
+  const captureCanvas = typeof html2canvas === 'function' ? html2canvas : window.html2canvas;
   const snapshots = new Map();
   let snapshotId = 0;
   let snapshotQueue = Promise.resolve();
@@ -44,13 +45,13 @@
     const frame=document.createElement('iframe');frame.setAttribute('aria-hidden','true');frame.style.cssText='position:fixed;left:-10000px;top:0;border:0;width:'+Math.ceil(rect.width)+'px;height:'+Math.ceil(rect.height)+'px;';
     document.body.append(frame);
     try {const doc=frame.contentDocument;doc.body.style.cssText='margin:0;background:white';doc.body.append(clone);clone.style.margin='0';clone.style.position='relative';clone.style.width=Math.ceil(rect.width)+'px';
-      const canvas=await window.html2canvas(clone,{backgroundColor:'#fff',scale:Math.min(2,2048/Math.max(rect.width,rect.height,1)),useCORS:true,imageTimeout:12000,logging:false});
+      const canvas=await captureCanvas(clone,{backgroundColor:'#fff',scale:Math.min(2,2048/Math.max(rect.width,rect.height,1)),useCORS:true,imageTimeout:12000,logging:false});
       return canvas.toDataURL('image/png');
     } finally {frame.remove();}
   }
   function responseRoots() {
     const candidates = [...document.querySelectorAll('[data-response-body], [data-message-author-role="assistant"], [data-markdown-text-style="assistant-message"], [data-dil-response]')];
-    return candidates.filter(el => el.textContent.trim() && !candidates.some(other => other !== el && other.contains(el)));
+    return candidates.filter(el => (el.textContent.trim() || el.querySelector('img,canvas')) && !candidates.some(other => other !== el && other.contains(el)));
   }
   function buildPayloadFromResponse(index) {
     const roots = responseRoots();
@@ -293,9 +294,44 @@
   }
 
   function getHLJS() {
-    // @grant none normally puts @require in the same page realm, but
-    // globalThis is included for Tampermonkey compatibility.
-    return window.hljs || globalThis.hljs || null;
+    // A userscript manager can scope @require variables to its own wrapper.
+    try {
+      const local = typeof hljs === 'undefined' ? null : hljs;
+      return [local, window.hljs, globalThis.hljs].find(lib =>
+        typeof lib?.highlight === 'function' && typeof lib.getLanguage === 'function') || null;
+    } catch { return null; }
+  }
+
+  // Rebuild known syntax spans using only text and our own readable colors.
+  function codeFormatting(node, text, language) {
+    try {
+      if (node?.querySelector('span[class]')) {
+        const box = document.createElement('code');
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let token, colored = false;
+        while ((token = walker.nextNode())) {
+          const span = token.parentElement.closest('span[class*="text-codex-syntax-"],span[class*="hljs-"]');
+          const classes = span && node.contains(span) ? [...span.classList].map(c =>
+            c.replace(/^text-codex-syntax-/, 'hljs-').replace(/^hljs-variable$/, 'hljs-title')) : [];
+          const style = inlineStyleForHighlightClasses(classes.join(' '));
+          if (!style) { box.append(token.data); continue; }
+          const part = document.createElement('span');
+          part.style.cssText = style;
+          part.textContent = token.data;
+          box.append(part);
+          colored = true;
+        }
+        if (colored && box.textContent === text)
+          return {language: language || 'Code', highlighted:true, html:box.innerHTML};
+      }
+      const result = highlightCode(text, language);
+      if (result.highlighted) {
+        const check = document.createElement('template');
+        check.innerHTML = result.html;
+        if (check.content.textContent === text && check.content.querySelector('span[style]')) return result;
+      }
+    } catch { /* Color is optional. Keep the original code below. */ }
+    return {language, highlighted:false};
   }
 
   function normalizeLanguage(value) {
@@ -417,7 +453,7 @@
       }
     }
 
-    if (!range) return null;
+    if (!range || range.collapsed || !range.startContainer.isConnected) return null;
 
     const startMath = closestMathBoundary(range.startContainer);
     const endMath = closestMathBoundary(range.endContainer);
@@ -696,7 +732,6 @@
     const hljs = getHLJS();
 
     if (!hljs) {
-      if (explicitLanguage || hasProgrammingSignals(text)) throw new Error('Syntax highlighting could not load. Reload ChatGPT with the userscript enabled and copy again.');
       return {
         highlighted: false,
         language: explicitLanguage || null,
@@ -909,14 +944,13 @@
 
       let text = codeNode ? codeNode.textContent : pre.textContent;
 
-      text = String(text || '')
-        .replace(/\r\n?/g, '\n')
-        .replace(/[\u200B\uFEFF]/g, '')
-        .replace(/^\n+|\n+$/g, '');
+      text = String(text || '').replace(/\r\n?/g, '\n');
 
       const shell = findCodeShellFromElement(pre) || pre;
       const explicitLanguage = detectExplicitLanguage(pre, codeNode, shell);
-      const result = highlightCode(text, explicitLanguage);
+      const result = codeFormatting(codeNode || pre, text, explicitLanguage);
+      if (!result.highlighted && (explicitLanguage || hasProgrammingSignals(text) || codeNode))
+        stats.withoutColors = true;
       const replacementTarget = shell.parentNode ? shell : pre;
 
       if (result.language) {
@@ -1341,7 +1375,7 @@
         continue;
       }
       if (visuals.includes(live)) {
-        if (typeof window.html2canvas !== 'function') throw new Error('Visual capture library unavailable. Reload the page with V8 enabled.');
+        if (typeof captureCanvas !== 'function') throw new Error('Visual capture library unavailable. Reload the page with V8 enabled.');
         const id = String(++snapshotId);
         const rect = live.getBoundingClientRect();
         const promise = snapshotQueue.catch(()=>{}).then(() => captureVisual(live));
@@ -1654,19 +1688,7 @@
       await writeClipboard(await readyPayload);
       const payload = await readyPayload;
 
-      const langs = Object.entries(payload.stats.detectedLanguages)
-        .map(([lang, count]) => `${languageLabel(lang)}${count > 1 ? `×${count}` : ''}`)
-        .join(', ');
-
-      const details = [
-        `${payload.stats.mathRecovered} math`,
-        `${payload.stats.codeCards} code`,
-        `${payload.stats.plainPreBlocks} plain`
-      ];
-
-      if (langs) details.push(langs);
-
-      showToast(`Copied for Anki · ${details.join(' · ')}`);
+      showToast(payload.stats.withoutColors ? 'Copied without syntax colors' : 'Copied for Anki');
 
       console.log('[Copy for Anki] Copied', payload.stats);
       return payload;
@@ -1714,69 +1736,152 @@
     });
   }
 
-  async function addSelectionToCollector() {
-    try {
-      const payload = buildPayloadFromSelection();
-      if (!payload.html && !payload.text) throw new Error('Select content from the page first.');
-      showToast('Preparing selection for Anki…');
-      const ready = await prepareClipboardPayload(payload);
-      collectorItems.push(ready);
-      renderCollectorPanel();
-      showToast(`Added selection ${collectorItems.length}`);
-    } catch (error) {
-      showToast(error?.message || 'Could not add selection.', false);
-      throw error;
-    }
-  }
-
-  async function copyCombinedCollectorItems() {
-    if (!collectorItems.length) return;
-    const payload = {
-      html: collectorItems.map((item) => `<div>${item.html}</div>`).join('<div><br></div>'),
-      text: collectorItems.map((item) => item.text).join('\n\n'),
-      stats: createStats()
-    };
-    try {
-      await writeClipboard(Promise.resolve(payload));
-      showToast(`Copied ${collectorItems.length} selection${collectorItems.length === 1 ? '' : 's'} for Anki`);
-    } catch (error) {
-      showToast(error?.message || 'Could not copy selections.', false);
-      throw error;
-    }
-  }
-
   function mountCollectorPanel() {
     if (document.querySelector('[data-anki-copy-ui]')) return;
-    const host=document.createElement('div'); host.dataset.ankiCopyUi='true';
-    let state={x:Math.max(8,innerWidth-276),y:Math.max(8,innerHeight-230),collapsed:false};
-    try {Object.assign(state,JSON.parse(localStorage.getItem('anki-copy-panel-v8')||'{}'));}catch(_){}
-    Object.assign(host.style,{position:'fixed',zIndex:'2147483647'});
-    collectorPanelRoot=host.attachShadow({mode:'open'});
-    collectorPanelRoot.innerHTML=`<style>
-      :host{all:initial}*{box-sizing:border-box}section{width:260px;background:#fff;color:#222;border:1px solid #bbb;border-radius:12px;box-shadow:0 5px 24px #0002;font:13px/1.4 system-ui;overflow:hidden}header{display:flex;align-items:center;padding:7px;gap:6px}button,select{font:inherit;color:inherit;background:transparent;border:1px solid #aaa;border-radius:6px;padding:6px;cursor:pointer}header button:first-child{flex:1;text-align:left;cursor:move;touch-action:none}main{padding:8px;display:grid;gap:7px}nav{display:flex;gap:4px}nav button{flex:1}select{width:100%}.items{max-height:140px;overflow:auto}.item{display:flex;justify-content:space-between;gap:5px}.item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}button:disabled{opacity:.5}section.collapsed{width:180px}section.collapsed main{display:none}output{display:block;font-size:12px;overflow-wrap:anywhere}@media(prefers-color-scheme:dark){section{background:#242424;color:#eee}option{background:#242424}}
-      </style><section aria-label="Copy for Anki"><header><button data-handle aria-label="Move Anki panel; use arrow keys">Anki v${VERSION} · <span data-count>0</span></button><button data-toggle aria-label="Minimize panel">−</button></header><main><select aria-label="Response to copy"></select><nav><button data-copy>Copy selection</button><button data-response>Copy response</button></nav><button data-add>Add selection</button><details><summary>Collected selections</summary><div data-items class="items"></div><button data-action="copy-combined">Copy combined</button><button data-action="clear">Clear</button></details><button data-reset>Reset position</button><output role="status">Select content or choose a response.</output></main></section>`;
+    const host = document.createElement('div');
+    host.dataset.ankiCopyUi = 'true';
+    const root = collectorPanelRoot = host.attachShadow({mode:'open'});
+    root.innerHTML = `<style>
+      :host{all:initial;position:fixed;z-index:2147483646;font:14px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color-scheme:light dark;--paper:rgba(255,255,255,.97);--ink:#1c1c1e;--muted:#606068;--soft:#f2f2f7;--line:#0001;--accent:#0665d6;color:var(--ink)}
+      @media(prefers-color-scheme:dark){:host{--paper:#242426fa;--ink:#fafafa;--muted:#c2c2ca;--soft:#37373b;--line:#fff2;--accent:#176cd7}}
+      *{box-sizing:border-box} [hidden]{display:none!important}
+      section,#open{background:var(--paper);border:1px solid var(--line);box-shadow:0 4px 18px #0002,0 1px 3px #0001;backdrop-filter:blur(22px)}
+      section{position:absolute;padding:14px;width:min(292px,calc(100vw - 24px));border-radius:21px;overflow:auto;overscroll-behavior:contain}
+      header,.item,.row,summary,button{display:flex;align-items:center;gap:8px}
+      header{padding:0 0 11px 4px;font-size:16px;letter-spacing:-.35px}
+      b,.item span,.row button{flex:1;min-width:0}
+      button,select,summary{font:inherit;color:inherit;cursor:pointer;border:0;border-radius:11px;padding:9px 11px;background:transparent}
+      button{justify-content:center;font-weight:500}
+      button:hover,summary:hover,select,.row button,header button{background:var(--soft)}
+      button:hover{filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
+      :focus-visible{outline:3px solid #4295ff;outline-offset:1px}
+      #open{border-radius:24px;padding:9px 15px 9px 11px;font-size:15px;touch-action:none;user-select:none}
+      #open svg{color:#2380ef} header button,.item button{border-radius:50%;width:29px;height:29px;padding:0;font-size:18px}
+      #copy,#response{background:var(--accent);color:white;width:100%;font-weight:600;padding:11px}
+      summary{list-style:none;font-weight:500}summary::-webkit-details-marker{display:none}
+      summary:after{content:'›';margin-left:auto;color:var(--muted);font-size:18px}details[open]>summary:after{transform:rotate(90deg)}
+      details{margin-top:5px}select{width:100%;margin:4px 0 8px}
+      #add{width:100%;justify-content:flex-start}#saved{border-top:1px solid var(--line);padding-top:5px}
+      small,output,.empty,.item{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+      small,output:not(:empty),.empty,.item{display:block;padding:7px 10px}
+      .item{display:flex}.row{margin-top:6px}output[data-error]{color:light-dark(#ae281e,#ffaaa0)}
+      @media(prefers-reduced-motion:no-preference){section{animation:appear .15s ease-out}@keyframes appear{from{opacity:0;transform:translateY(3px)}}}
+    </style>
+    <button id="open" aria-expanded="false" aria-controls="popover" title="Copy to Anki · Drag or use arrow keys to move">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="7" y="6" width="14" height="16" rx="3"/><path d="M4 17Q2 17 2 14V5Q2 2 5 2H14Q17 2 17 4M10 12H18M10 16H15"/></svg>Anki</button>
+    <section id="popover" hidden aria-label="Copy to Anki">
+      <header><b>Copy to Anki</b><button id="settings" aria-label="Settings" aria-expanded="false">···</button><button id="close" aria-label="Close">×</button></header>
+      <div id="prefs" hidden><small>Version ${VERSION} · ${/Mac/.test(navigator.platform)?'⌘ ⇧ ⌥ C':'Ctrl + Shift + Alt + C'}</small><button id="reset">Reset position</button></div>
+      <button id="copy">Copy selection</button>
+      <details id="responses"><summary>Whole response</summary><select aria-label="Response to copy"></select><button id="response">Copy response</button></details>
+      <button id="add">＋ Add selection</button>
+      <details id="saved"><summary>Collection <span data-count>0</span></summary><div data-items></div>
+      <div class="row"><button data-action="copy-combined">Copy all</button><button data-action="clear">Clear</button></div></details>
+      <output aria-live="polite"></output>
+    </section>`;
     document.documentElement.append(host);
-    const q=sel=>collectorPanelRoot.querySelector(sel);
-    function place(){q('section').classList.toggle('collapsed',state.collapsed);const rect=host.getBoundingClientRect();state.x=Math.max(8,Math.min(Number(state.x)||8,innerWidth-rect.width-8));state.y=Math.max(8,Math.min(Number(state.y)||8,innerHeight-rect.height-8));host.style.left=state.x+'px';host.style.top=state.y+'px';q('section').classList.toggle('collapsed',state.collapsed);try{localStorage.setItem('anki-copy-panel-v8',JSON.stringify(state));}catch(_){}}
-    function refresh(){const roots=responseRoots(),select=q('select'),old=select.value;select.replaceChildren(...roots.map((el,i)=>new Option((i+1)+'. '+el.textContent.trim().replace(/\s+/g,' ').slice(0,65),String(i))));const selected=roots.findIndex(el=>lastSelectionRange&&el.contains(lastSelectionRange.startContainer));select.value=String(selected>=0?selected:old!==''&&Number(old)<roots.length?Number(old):roots.length-1);}
-    refresh(); q('select').addEventListener('focus',refresh);
-    let busy=false;
-    async function run(fn){if(busy)return;busy=true;q('output').textContent='Preparing…';try{await fn();q('output').textContent='Ready for Anki.';}catch(e){q('output').textContent=e.message;}finally{busy=false;}}
-    q('[data-copy]').onclick=()=>run(async()=>{const p=await prepareClipboardPayload(buildPayloadFromSelection());await writeClipboard(p);});
-    q('[data-response]').onclick=()=>run(async()=>{const p=await prepareClipboardPayload(buildPayloadFromResponse(Number(q('select').value)));await writeClipboard(p);});
-    q('[data-add]').onclick=()=>run(addSelectionToCollector);
-    q('[data-action="copy-combined"]').onclick=()=>run(copyCombinedCollectorItems);
+    const q = s => root.querySelector(s);
+    const open=q('#open'), panel=q('section'), picker=q('select'), status=q('output');
+    let choices=[], chosen=null, busy=false, timer, drag, moved=false;
+    const defaults=()=>({x:innerWidth-114,y:Math.max(14,innerHeight-174)});
+    let pos=defaults();
+    try {
+      const saved=JSON.parse(localStorage.getItem('anki-button-v81'));
+      if (Number.isFinite(saved?.x) && Number.isFinite(saved.y)) pos=saved;
+    } catch {}
+    function place(save=false) {
+      const w=open.offsetWidth,h=open.offsetHeight;
+      pos.x=Math.max(12,Math.min(pos.x,innerWidth-w-12));
+      pos.y=Math.max(12,Math.min(pos.y,innerHeight-h-12));
+      host.style.left=pos.x+'px';host.style.top=pos.y+'px';
+      const above=pos.y>innerHeight-pos.y-h;
+      panel.style.left=(Math.min(innerWidth-panel.offsetWidth-12,Math.max(12,pos.x+w-panel.offsetWidth))-pos.x)+'px';
+      panel.style.top=above?'auto':h+9+'px';
+      panel.style.bottom=above?h+9+'px':'auto';
+      panel.style.maxHeight=Math.max(40,(above?pos.y:innerHeight-pos.y-h)-21)+'px';
+      if(save)try{localStorage.setItem('anki-button-v81',JSON.stringify(pos));}catch{}
+    }
+    function refresh() {
+      choices=responseRoots();
+      const selected=choices.find(el=>lastSelectionRange && el.contains(lastSelectionRange.startContainer));
+      if(!choices.includes(chosen)) chosen=selected || choices.at(-1);
+      picker.replaceChildren(...choices.map((el,i)=>new Option((i+1)+'. '+(el.textContent.trim().replace(/\s+/g,' ').slice(0,75)||'Image'),String(i))));
+      if(!choices.length) picker.add(new Option('No response available',''));
+      picker.selectedIndex=Math.max(0,choices.indexOf(chosen));
+      picker.disabled=q('#response').disabled=!choices.length;
+    }
+    function toggle(on) {
+      panel.hidden=!on;open.setAttribute('aria-expanded',String(on));
+      if(on){chosen=null;refresh();place();}
+      else {q('#prefs').hidden=true;q('#settings').setAttribute('aria-expanded','false');}
+    }
+    const observer=new MutationObserver(()=>{
+      if(panel.hidden || !q('#responses').open)return;
+      clearTimeout(timer);timer=setTimeout(refresh,150);
+    });
+    observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+    picker.onchange=()=>{chosen=choices[picker.selectedIndex];};
+    q('#responses').ontoggle=()=>{if(q('#responses').open)refresh();};
+    root.addEventListener('pointerdown',e=>{rememberCurrentSelection();if(e.target.closest('button'))e.preventDefault();});
+    document.addEventListener('pointerdown',e=>{if(!panel.hidden&&!e.composedPath().includes(host))toggle(false);},true);
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden){toggle(false);open.focus();}},true);
+    open.onclick=e=>{if(moved&&e.detail){moved=false;return;}toggle(panel.hidden);};
+    open.onpointerdown=e=>{moved=false;drag={x:e.clientX-pos.x,y:e.clientY-pos.y};open.setPointerCapture(e.pointerId);};
+    open.onpointermove=e=>{
+      if(!drag)return;
+      const x=e.clientX-drag.x,y=e.clientY-drag.y;
+      if(!moved && Math.hypot(x-pos.x,y-pos.y)<4)return;
+      moved=true;pos={x,y};place();
+    };
+    open.onlostpointercapture=()=>{drag=null;if(moved)place(true);};
+    open.onkeydown=e=>{
+      const d={ArrowLeft:[-10,0],ArrowRight:[10,0],ArrowUp:[0,-10],ArrowDown:[0,10]}[e.key];
+      if(d){e.preventDefault();pos.x+=d[0];pos.y+=d[1];place(true);}
+    };
+    q('#close').onclick=()=>{toggle(false);open.focus();};
+    q('#settings').onclick=e=>{const prefs=q('#prefs');prefs.hidden=!prefs.hidden;e.currentTarget.setAttribute('aria-expanded',String(!prefs.hidden));};
+    q('#reset').onclick=()=>{pos=defaults();place(true);};
+    window.addEventListener('resize',()=>place());
+    let notice;
+    async function run(task) {
+      if(busy)return;
+      busy=true;clearTimeout(notice);status.removeAttribute('data-error');status.textContent='Preparing…';
+      try {
+        const payload=await task();
+        if(payload){
+          await writeClipboard(payload);
+          status.textContent=payload.stats?.withoutColors?'Copied without syntax colors':'Copied for Anki';
+        } else status.textContent='Added to collection';
+        if(panel.hidden)showToast(status.textContent);
+        notice=setTimeout(()=>status.textContent='',3200);
+      } catch(e) {
+        status.setAttribute('data-error','');
+        status.textContent=e.message || 'Copy failed. Try again.';
+        if(panel.hidden)showToast(status.textContent,false);
+      } finally {busy=false;}
+    }
+    q('#copy').onclick=()=>run(()=>prepareClipboardPayload(buildPayloadFromSelection()));
+    q('#response').onclick=()=>run(()=>{
+      const target=choices[picker.selectedIndex];
+      const index=responseRoots().indexOf(target);
+      if(!target || index<0 || !picker.value){refresh();throw Error('Choose a response again.');}
+      return prepareClipboardPayload(buildPayloadFromResponse(index));
+    });
+    q('#add').onclick=()=>run(async()=>{
+      const item=await prepareClipboardPayload(buildPayloadFromSelection());
+      if(!item.html&&!item.text)throw Error('Select some content first.');
+      collectorItems.push(item);renderCollectorPanel();
+    });
+    q('[data-action="copy-combined"]').onclick=()=>run(()=>({
+      html:collectorItems.map(i=>'<div>'+i.html+'</div>').join('<div><br></div>'),
+      text:collectorItems.map(i=>i.text).join('\n\n'),
+      stats:{withoutColors:collectorItems.some(i=>i.stats.withoutColors)}
+    }));
     q('[data-action="clear"]').onclick=()=>{collectorItems.length=0;renderCollectorPanel();};
-    collectorPanelRoot.addEventListener('click',e=>{const b=e.target.closest('[data-remove-index]');if(b){collectorItems.splice(Number(b.dataset.removeIndex),1);renderCollectorPanel();}});
-    collectorPanelRoot.addEventListener('pointerdown',e=>{rememberCurrentSelection();if(e.target.closest('button'))e.preventDefault();});
-    const handle=q('[data-handle]');let drag;
-    handle.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,left:state.x,top:state.y};handle.setPointerCapture(e.pointerId);};
-    handle.onpointermove=e=>{if(drag){state.x=drag.left+e.clientX-drag.x;state.y=drag.top+e.clientY-drag.y;place();}};
-    handle.onpointerup=handle.onpointercancel=()=>{drag=null;};
-    handle.onkeydown=e=>{const delta={ArrowLeft:[-10,0],ArrowRight:[10,0],ArrowUp:[0,-10],ArrowDown:[0,10]}[e.key];if(delta){e.preventDefault();state.x+=delta[0];state.y+=delta[1];place();}};
-    q('[data-toggle]').onclick=()=>{state.collapsed=!state.collapsed;q('[data-toggle]').textContent=state.collapsed?'+':'−';q('[data-toggle]').setAttribute('aria-label',state.collapsed?'Expand panel':'Minimize panel');place();};
-    q('[data-reset]').onclick=()=>{state.x=innerWidth-276;state.y=innerHeight-230;place();};
-    window.addEventListener('resize',place);window.visualViewport?.addEventListener('resize',place);
+    root.addEventListener('click',e=>{
+      const b=e.target.closest('[data-remove-index]');
+      if(b){collectorItems.splice(Number(b.dataset.removeIndex),1);renderCollectorPanel();}
+    });
     renderCollectorPanel();place();
   }
 
